@@ -16,9 +16,9 @@ type FooterMode = "image" | "custom";
 
 interface BannerLayer {
   id: string;
-  type: "text" | "image";
-  x: number; // percentage
-  y: number; // percentage
+  type: "text" | "image" | "shape";
+  x: number; // percentage of full image width
+  y: number; // percentage of full image height
   
   // Text
   text?: string;
@@ -30,6 +30,12 @@ interface BannerLayer {
   // Image
   src?: string;
   scale?: number;
+  
+  // Shape
+  shapeType?: "rect" | "circle";
+  width?: number; // percentage
+  height?: number; // percentage
+  opacity?: number;
 }
 
 // Helper for Hex to RGBA
@@ -76,8 +82,9 @@ export default function Home() {
   const [activeLayerId, setActiveLayerId] = useState<string | null>("layer-1");
 
   // References for resizing
-  const footerRef = useRef<HTMLDivElement>(null);
-  const [footerDims, setFooterDims] = useState({ w: 800, h: 120 });
+  const containerRef = useRef<HTMLDivElement>(null);
+  const mainImageRef = useRef<HTMLImageElement>(null);
+  const [imageDims, setImageDims] = useState({ w: 800, h: 600 });
   const nodeRefs = useRef<Record<string, React.RefObject<HTMLDivElement | null>>>({});
 
   // Ensure refs are available immediately on render for Draggable
@@ -89,17 +96,17 @@ export default function Home() {
 
   useEffect(() => {
     const updateDims = () => {
-      if (footerRef.current) {
-        setFooterDims({
-          w: footerRef.current.clientWidth || 800,
-          h: footerRef.current.clientHeight || 120
+      if (mainImageRef.current) {
+        setImageDims({
+          w: mainImageRef.current.clientWidth || 800,
+          h: mainImageRef.current.clientHeight || 600
         });
       }
     };
-    setTimeout(updateDims, 50);
+    setTimeout(updateDims, 100);
     window.addEventListener('resize', updateDims);
     return () => window.removeEventListener('resize', updateDims);
-  }, [selectedImageId, footerMode, footerHeightPercent]);
+  }, [selectedImageId]);
 
   useEffect(() => {
     if (footerFile) {
@@ -113,8 +120,18 @@ export default function Home() {
   const addTextLayer = () => {
     const newLayer: BannerLayer = {
       id: `text-${Date.now()}`,
-      type: "text", x: 10, y: 10,
+      type: "text", x: 40, y: 40,
       text: "New Text", color: "#ffffff", fontSize: 24, fontWeight: "normal", fontFamily: "sans-serif"
+    };
+    setLayers([...layers, newLayer]);
+    setActiveLayerId(newLayer.id);
+  };
+
+  const addShapeLayer = (shape: "rect" | "circle") => {
+    const newLayer: BannerLayer = {
+      id: `shape-${Date.now()}`,
+      type: "shape", x: 40, y: 40,
+      shapeType: shape, color: "#6366f1", width: 20, height: 10, opacity: 50
     };
     setLayers([...layers, newLayer]);
     setActiveLayerId(newLayer.id);
@@ -127,7 +144,7 @@ export default function Home() {
         const url = event.target?.result as string;
         const newLayer: BannerLayer = {
           id: `img-${Date.now()}`,
-          type: "image", x: 10, y: 10, src: url, scale: 50
+          type: "image", x: 40, y: 40, src: url, scale: 30
         };
         setLayers([...layers, newLayer]);
         setActiveLayerId(newLayer.id);
@@ -210,24 +227,37 @@ export default function Home() {
               ctx.globalAlpha = footerOverlayOpacity / 100;
               ctx.drawImage(fImg, 0, footerY, img.width, footerHeight);
               ctx.globalAlpha = 1.0;
+              
+              // Still render global layers on top of footer if needed
+              renderLayers(ctx, img, footerY, footerHeight);
               resolve(canvas.toDataURL("image/jpeg", 0.95));
             };
-            fImg.onerror = () => resolve(canvas.toDataURL("image/jpeg", 0.95));
+            fImg.onerror = () => {
+              renderLayers(ctx, img, footerY, footerHeight);
+              resolve(canvas.toDataURL("image/jpeg", 0.95));
+            };
             fImg.src = footerUrl;
           } else {
+            renderLayers(ctx, img, footerY, footerHeight);
             resolve(canvas.toDataURL("image/jpeg", 0.95));
           }
         } else {
           // CUSTOM BANNER MODE
           ctx.fillStyle = hexToRgba(footerBgColor, footerOpacity / 100);
           ctx.fillRect(0, footerY, img.width, footerHeight);
+          
+          renderLayers(ctx, img, footerY, footerHeight);
+          resolve(canvas.toDataURL("image/jpeg", 0.95));
+        }
+      };
 
-          // Scaling
-          const scale = img.width / Math.max(footerDims.w, 1);
+      const renderLayers = (ctx: CanvasRenderingContext2D, img: HTMLImageElement, footerY: number, footerHeight: number) => {
+          // Scaling factor for elements based on canvas width
+          const scale = img.width / Math.max(imageDims.w, 1);
           
           layers.forEach(layer => {
             const xPos = (layer.x / 100) * img.width;
-            const yPos = footerY + (layer.y / 100) * footerHeight;
+            const yPos = (layer.y / 100) * img.height;
 
             if (layer.type === "text" && layer.text) {
               ctx.fillStyle = layer.color || "#ffffff";
@@ -241,21 +271,33 @@ export default function Home() {
             } else if (layer.type === "image" && layer.src) {
               const loaded = layerImages.find(l => l.id === layer.id);
               if (loaded && loaded.img.width > 0) {
-                 const targetHeight = footerHeight * ((layer.scale || 50) / 100);
+                 const targetHeight = img.height * ((layer.scale || 30) / 100);
                  const aspect = loaded.img.width / loaded.img.height;
                  const targetWidth = targetHeight * aspect;
                  ctx.drawImage(loaded.img, xPos, yPos, targetWidth, targetHeight);
               }
+            } else if (layer.type === "shape") {
+              ctx.fillStyle = layer.color || "#indigo-500";
+              ctx.globalAlpha = (layer.opacity || 50) / 100;
+              const w = (layer.width || 20) / 100 * img.width;
+              const h = (layer.height || 10) / 100 * img.height;
+              
+              if (layer.shapeType === "circle") {
+                ctx.beginPath();
+                ctx.ellipse(xPos + w/2, yPos + h/2, w/2, h/2, 0, 0, 2 * Math.PI);
+                ctx.fill();
+              } else {
+                ctx.fillRect(xPos, yPos, w, h);
+              }
+              ctx.globalAlpha = 1.0;
             }
           });
-          resolve(canvas.toDataURL("image/jpeg", 0.95));
-        }
       };
       
       img.onerror = () => resolve(fileUrl);
       img.src = fileUrl;
     });
-  }, [footerMode, footerPosition, footerHeightPercent, footerUrl, footerOverlayOpacity, footerBgColor, footerOpacity, layers, footerDims.w]);
+  }, [footerMode, footerPosition, footerHeightPercent, footerUrl, footerOverlayOpacity, footerBgColor, footerOpacity, layers, imageDims.w, imageDims.h]);
 
   // Only calculate canvas values lazily upon export
 
@@ -425,6 +467,8 @@ export default function Home() {
                         <input type="file" accept="image/*" onChange={addImageLayer} className="absolute inset-0 opacity-0 cursor-pointer w-full h-full" />
                         <ImagePlus size={12}/> Add Image
                      </div>
+                     <button onClick={() => addShapeLayer("rect")} className="py-2 bg-pink-500/10 hover:bg-pink-500/20 text-pink-300 text-xs font-medium rounded-lg flex justify-center items-center gap-1.5 transition-colors border border-pink-500/20">■ Rectangle</button>
+                     <button onClick={() => addShapeLayer("circle")} className="py-2 bg-orange-500/10 hover:bg-orange-500/20 text-orange-300 text-xs font-medium rounded-lg flex justify-center items-center gap-1.5 transition-colors border border-orange-500/20">● Circle</button>
                    </div>
 
                    {/* Active Layer Editor */}
@@ -477,8 +521,37 @@ export default function Home() {
                               </div>
                               <div className="space-y-2 pt-2">
                                <label className="text-[10px] text-white/40 uppercase font-semibold flex justify-between">Image Scale <span>{activeLayer.scale}%</span></label>
-                               <input type="range" min="5" max="200" value={activeLayer.scale || 50} onChange={e => updateLayer(activeLayer.id, { scale: Number(e.target.value) })} className="w-full accent-purple-500" />
+                               <input type="range" min="5" max="200" value={activeLayer.scale || 30} onChange={e => updateLayer(activeLayer.id, { scale: Number(e.target.value) })} className="w-full accent-purple-500" />
                              </div>
+                           </div>
+                        )}
+
+                        {activeLayer.type === "shape" && (
+                           <div className="space-y-4">
+                              <div className="grid grid-cols-2 gap-3">
+                                <div className="space-y-1.5">
+                                   <label className="text-[10px] text-white/40 uppercase font-semibold">Color</label>
+                                   <div className="flex bg-black/40 rounded-lg p-1.5 border border-white/10 h-8">
+                                     <input type="color" value={activeLayer.color || "#6366f1"} onChange={e => updateLayer(activeLayer.id, { color: e.target.value })} className="w-full h-full rounded cursor-pointer p-0 border-none bg-transparent" />
+                                   </div>
+                                </div>
+                                <div className="space-y-1.5">
+                                   <label className="text-[10px] text-white/40 uppercase font-semibold">Opacity</label>
+                                   <div className="flex bg-black/40 rounded-lg px-2 items-center border border-white/10 h-8">
+                                      <input type="range" min="0" max="100" value={activeLayer.opacity || 50} onChange={e => updateLayer(activeLayer.id, { opacity: Number(e.target.value) })} className="w-full h-2 accent-indigo-500" />
+                                   </div>
+                                </div>
+                              </div>
+                              <div className="space-y-3">
+                                 <div className="space-y-1.5">
+                                    <label className="text-[10px] text-white/40 uppercase font-semibold flex justify-between">Width <span>{activeLayer.width}%</span></label>
+                                    <input type="range" min="1" max="100" value={activeLayer.width || 20} onChange={e => updateLayer(activeLayer.id, { width: Number(e.target.value) })} className="w-full accent-indigo-500" />
+                                 </div>
+                                 <div className="space-y-1.5">
+                                    <label className="text-[10px] text-white/40 uppercase font-semibold flex justify-between">Height <span>{activeLayer.height}%</span></label>
+                                    <input type="range" min="1" max="100" value={activeLayer.height || 10} onChange={e => updateLayer(activeLayer.id, { height: Number(e.target.value) })} className="w-full accent-indigo-500" />
+                                 </div>
+                              </div>
                            </div>
                         )}
                      </div>
@@ -508,73 +581,93 @@ export default function Home() {
                 
                 <div className="flex-[1_0_0] relative bg-[#0a0a0c] lg:p-8 flex items-center justify-center overflow-auto custom-scrollbar" onClick={() => setActiveLayerId(null)}>
                   {selectedImage && (
-                    <div className="relative inline-flex max-w-full max-h-full shrink-0 flex-col select-none shadow-[0_0_50px_rgba(0,0,0,0.5)] ring-1 ring-white/10 justify-center">
-                      <img 
-                        src={selectedImage.originalUrl} 
-                        alt="Original" 
-                        onLoad={() => window.dispatchEvent(new Event('resize'))}
-                        className="w-auto h-auto object-contain pointer-events-none drop-shadow-md"
-                        style={{ maxHeight: `calc(100vh - 300px)` }}
-                      />
-                      
-                      {/* Interactive Footer Overlay */}
-                      <div 
-                         ref={footerRef}
-                         className={`absolute left-0 w-full overflow-hidden ${footerPosition === "top" ? "top-0" : "bottom-0"}`} 
-                         style={{ 
-                            height: footerMode === "image" && !footerUrl ? '15%' : `${footerHeightPercent}%`,
-                            backgroundColor: footerMode === "custom" ? hexToRgba(footerBgColor, footerOpacity/100) : "transparent"
-                         }}
-                         onClick={(e) => e.stopPropagation()}
-                      >
-                         {footerMode === "image" ? (
-                           footerUrl ? (
+                      <div className="relative inline-flex max-w-full max-h-full shrink-0 flex-col select-none shadow-[0_0_50px_rgba(0,0,0,0.5)] ring-1 ring-white/10 justify-center overflow-hidden">
+                        <img 
+                          ref={mainImageRef}
+                          src={selectedImage.originalUrl} 
+                          alt="Original" 
+                          onLoad={() => {
+                            window.dispatchEvent(new Event('resize'));
+                            setTimeout(() => {
+                              if (mainImageRef.current) {
+                                setImageDims({
+                                  w: mainImageRef.current.clientWidth,
+                                  h: mainImageRef.current.clientHeight
+                                });
+                              }
+                            }, 100);
+                          }}
+                          className="w-auto h-auto object-contain pointer-events-none drop-shadow-md"
+                          style={{ maxHeight: `calc(100vh - 300px)` }}
+                        />
+                        
+                        {/* Interactive Footer Background Strip */}
+                        <div 
+                           className={`absolute left-0 w-full overflow-hidden ${footerPosition === "top" ? "top-0" : "bottom-0"}`} 
+                           style={{ 
+                              height: footerMode === "image" && !footerUrl ? '15%' : `${footerHeightPercent}%`,
+                              backgroundColor: footerMode === "custom" ? hexToRgba(footerBgColor, footerOpacity/100) : "transparent",
+                              zIndex: 5
+                           }}
+                        >
+                           {footerMode === "image" && footerUrl && (
                              <img src={footerUrl} className="w-full h-full object-cover" style={{ opacity: footerOverlayOpacity/100 }} alt="Footer" />
-                           ) : (
+                           )}
+                           {footerMode === "image" && !footerUrl && (
                              <div className="w-full h-full flex items-center justify-center bg-black/40 backdrop-blur-md border-y border-dashed border-white/20 text-white/50 text-xs">Upload footer image</div>
-                           )
-                         ) : (
-                            <>
-                              {layers.map(layer => {
-                                const isSelected = activeLayerId === layer.id;
-                                return (
-                                  <Draggable
-                                    key={layer.id}
-                                    nodeRef={nodeRefs.current[layer.id]}
-                                    bounds="parent"
-                                    position={{ x: (layer.x / 100) * footerDims.w, y: (layer.y / 100) * footerDims.h }}
-                                    onStart={() => setActiveLayerId(layer.id)}
-                                    onStop={(e, data) => updateLayer(layer.id, { x: (data.x / footerDims.w)*100, y: (data.y / footerDims.h)*100 })}
-                                  >
+                           )}
+                        </div>
+
+                        {/* Global Dynamic Layers */}
+                        {layers.map(layer => {
+                          const isSelected = activeLayerId === layer.id;
+                          return (
+                            <Draggable
+                              key={layer.id}
+                              nodeRef={nodeRefs.current[layer.id]}
+                              bounds="parent"
+                              position={{ x: (layer.x / 100) * imageDims.w, y: (layer.y / 100) * imageDims.h }}
+                              onStart={() => setActiveLayerId(layer.id)}
+                              onStop={(e, data) => updateLayer(layer.id, { x: (data.x / imageDims.w)*100, y: (data.y / imageDims.h)*100 })}
+                            >
+                              <div 
+                                ref={nodeRefs.current[layer.id] as any} 
+                                className={`absolute cursor-move transition-colors z-[100] ${isSelected ? 'ring-2 ring-indigo-500 bg-indigo-500/10' : 'hover:ring-1 hover:ring-white/30'}`} 
+                                onClick={(e) => { e.stopPropagation(); setActiveLayerId(layer.id); }}
+                              >
+                                 {layer.type === "text" && (
+                                    <span className="whitespace-nowrap leading-none block px-2 py-1" style={{ 
+                                       color: layer.color || "#ffffff",
+                                       fontWeight: layer.fontWeight || "normal",
+                                       fontFamily: layer.fontFamily || "sans-serif",
+                                       fontSize: `${Math.max(10, (layer.fontSize || 24) * (imageDims.w / 800))}px` 
+                                    }}>
+                                      {layer.text}
+                                    </span>
+                                 )}
+                                 {layer.type === "image" && layer.src && (
+                                    <img 
+                                       src={layer.src} 
+                                       draggable="false" 
+                                       style={{ height: `${imageDims.h * ((layer.scale || 30) / 100)}px`, width: 'auto' }} 
+                                    />
+                                 )}
+                                 {layer.type === "shape" && (
                                     <div 
-                                      ref={nodeRefs.current[layer.id] as any} 
-                                      className={`absolute cursor-move px-2 py-1 rounded transition-colors z-10 ${isSelected ? 'ring-2 ring-indigo-500 bg-indigo-500/10' : 'hover:ring-1 hover:ring-white/30'}`} 
-                                    >
-                                       {layer.type === "text" && (
-                                          <span className="whitespace-nowrap leading-none" style={{ 
-                                             color: layer.color || "#ffffff",
-                                             fontWeight: layer.fontWeight || "normal",
-                                             fontFamily: layer.fontFamily || "sans-serif",
-                                             fontSize: `${Math.max(10, (layer.fontSize || 24) * (footerDims.w / 800))}px` 
-                                          }}>
-                                            {layer.text}
-                                          </span>
-                                       )}
-                                       {layer.type === "image" && layer.src && (
-                                          <img 
-                                             src={layer.src} 
-                                             draggable="false" 
-                                             style={{ height: `${footerDims.h * ((layer.scale || 50) / 100)}px`, width: 'auto' }} 
-                                          />
-                                       )}
-                                    </div>
-                                  </Draggable>
-                                )
-                              })}
-                           </>
-                         )}
+                                      style={{ 
+                                        width: `${(layer.width || 20) / 100 * imageDims.w}px`,
+                                        height: `${(layer.height || 10) / 100 * imageDims.h}px`,
+                                        backgroundColor: layer.color || "#6366f1",
+                                        opacity: (layer.opacity || 50) / 100,
+                                        borderRadius: layer.shapeType === "circle" ? "50%" : "0"
+                                      }}
+                                    />
+                                 )}
+                              </div>
+                            </Draggable>
+                          )
+                        })}
                       </div>
-                    </div>
                   )}
                   
                   {isProcessing && (
